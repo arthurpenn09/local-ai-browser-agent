@@ -161,6 +161,18 @@ textarea {
   background: #fff;
 }
 
+input[type="checkbox"] {
+  width: auto;
+  flex: 0 0 auto;
+  margin: 0.2rem 0 0;
+}
+
+.field-row label.hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
 textarea,
 pre,
 .log-box {
@@ -203,6 +215,7 @@ pre,
   padding: 0.6rem 0.7rem;
   background: #faf7f1;
   font-size: 0.92rem;
+  overflow-wrap: anywhere;
 }
 
 .check-ok {

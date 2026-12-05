@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Local Browser Agent</title>
+    <title>Grok Browser Agent</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -19,10 +19,10 @@
     <main class="layout">
       <section class="hero card">
         <div>
-          <p class="eyebrow">LOCAL AGENT</p>
-          <h1>Brave Pilot</h1>
+          <p class="eyebrow">BUILT WITH GROK</p>
+          <h1>Browser Agent</h1>
           <p class="sub">
-            Start one task prompt and let it run. It only asks you when unsure.
+            Grok plans each step. Playwright runs it in Brave. It asks you only when it is unsure.
           </p>
         </div>
         <div class="status-box">
@@ -62,9 +62,10 @@
           <div class="field-row">
             <input
               id="customModelInput"
-              placeholder="Optional custom model, e.g. qwen3.5:latest"
+              placeholder="Optional model override, e.g. grok-4.7"
             />
           </div>
+          <p id="providerHint" class="hint">Planner: Grok.</p>
           <label for="promptInput" class="hint">Describe the task once and press Run Task.</label>
           <textarea
             id="promptInput"
@@ -83,7 +84,7 @@
           <h2>Live Chat</h2>
           <div id="chatBox" class="log-box"></div>
           <div class="field-row">
-            <input id="chatInput" placeholder="Reply to the agent or ask the model anything..." />
+            <input id="chatInput" placeholder="Reply to the agent or ask Grok..." />
             <button id="chatSendBtn">Send</button>
           </div>
         </article>

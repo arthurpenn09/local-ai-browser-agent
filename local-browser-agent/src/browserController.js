@@ -5,14 +5,20 @@ import { chromium } from "playwright";
 const DEFAULT_BRAVE_PATHS = [
   "C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe",
   "C:\\Program Files (x86)\\BraveSoftware\\Brave-Browser\\Application\\brave.exe",
-  path.join(
-    process.env.LOCALAPPDATA || "",
-    "BraveSoftware",
-    "Brave-Browser",
-    "Application",
-    "brave.exe"
-  )
-];
+  process.env.LOCALAPPDATA
+    ? path.join(
+        process.env.LOCALAPPDATA,
+        "BraveSoftware",
+        "Brave-Browser",
+        "Application",
+        "brave.exe"
+      )
+    : "",
+  "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+  "/usr/bin/brave-browser",
+  "/usr/bin/brave",
+  "/snap/bin/brave"
+].filter(Boolean);
 
 class BrowserController {
   constructor() {
