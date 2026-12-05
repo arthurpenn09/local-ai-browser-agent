@@ -2,52 +2,30 @@ import "dotenv/config";
 import express from "express";
 import path from "path";
 import { fileURLToPath } from "url";
-import ollama from "ollama";
 import { browserController } from "./browserController.js";
 import { planActions } from "./planner.js";
+import {
+  chat,
+  checkLlm,
+  getDefaultModel,
+  getProvider,
+  listModels,
+  providerLabel,
+  publicErrorMessage
+} from "./llm.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
 const PORT = Number(process.env.PORT || 3333);
-const DEFAULT_MODEL = process.env.OLLAMA_MODEL || "qwen3.5:latest";
 
-function normalizeModelName(name) {
-  return String(name || "").trim().toLowerCase().replace(/:latest$/, "");
-}
-
-function normalizeLoose(name) {
-  return normalizeModelName(name).replace(/[^a-z0-9]/g, "");
-}
-
-function getModelName(entry) {
-  if (!entry) return "";
-  if (typeof entry === "string") return entry;
-  return (
-    entry.model ||
-    entry.name ||
-    entry.id ||
-    entry?.details?.family ||
-    ""
-  );
-}
-
-function getInstalledModelNames(listResult) {
-  const raw = listResult?.models || [];
-  const out = [];
-  const seen = new Set();
-
-  for (const entry of raw) {
-    const name = String(getModelName(entry) || "").trim();
-    if (!name) continue;
-    const key = normalizeModelName(name);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(name);
-  }
-
-  return out;
+let provider;
+try {
+  provider = getProvider();
+} catch (error) {
+  console.error(error.message);
+  process.exit(1);
 }
 
 const agentState = {
@@ -55,7 +33,7 @@ const agentState = {
   stopRequested: false,
   permissionGranted: false,
   goalPrompt: "",
-  model: DEFAULT_MODEL,
+  model: getDefaultModel(provider),
   step: 0,
   maxSteps: 25,
   pendingQuestion: "",
@@ -93,6 +71,7 @@ function snapshotState() {
     stopRequested: agentState.stopRequested,
     permissionGranted: agentState.permissionGranted,
     goalPrompt: agentState.goalPrompt,
+    provider: getProvider(),
     model: agentState.model,
     step: agentState.step,
     maxSteps: agentState.maxSteps,
@@ -117,7 +96,7 @@ async function runAgentLoop() {
     await browserController.launch();
   } catch (error) {
     agentState.running = false;
-    addLog(`Launch failed: ${error.message}`);
+    addLog(`Launch failed: ${publicErrorMessage(error)}`);
     agentState.pendingQuestion =
       "I could not launch Brave. Please fix the Brave path/setup and reply 'retry'.";
     addChat("assistant", agentState.pendingQuestion);
@@ -160,7 +139,9 @@ async function runAgentLoop() {
         return;
       }
 
-      addLog(`Action: ${action.type} (${action.why || "no reason"})`);
+      addLog(
+        `${providerLabel(plan.provider)}: ${action.type} (${action.why || "no reason"})`
+      );
 
       if (action.type === "ask_user") {
         agentState.pendingQuestion =
@@ -174,7 +155,7 @@ async function runAgentLoop() {
       }
 
       if (action.type === "done") {
-        addLog("Task marked done by model.");
+        addLog("Task marked done by the planner.");
         addChat("assistant", "Task complete.");
         agentState.running = false;
         return;
@@ -183,10 +164,11 @@ async function runAgentLoop() {
       await browserController.execute(action);
       addLog(`Executed step ${agentState.step}: ${action.type}`);
     } catch (error) {
+      const message = publicErrorMessage(error);
       agentState.running = false;
-      agentState.pendingQuestion = `I hit an error: ${error.message}. Tell me how you'd like to proceed or reply 'retry'.`;
+      agentState.pendingQuestion = `I hit an error: ${message}. Tell me how you'd like to proceed or reply 'retry'.`;
       addChat("assistant", agentState.pendingQuestion);
-      addLog(`Error at step ${agentState.step}: ${error.message}`);
+      addLog(`Error at step ${agentState.step}: ${message}`);
       return;
     }
   }
@@ -202,41 +184,61 @@ app.use(express.json({ limit: "1mb" }));
 app.use(
   express.static(path.resolve(__dirname, "..", "public"), {
     setHeaders(res) {
-      // Avoid stale cached frontend assets while iterating quickly.
       res.setHeader("Cache-Control", "no-store");
     }
   })
 );
 
-app.get("/api/health", async (_req, res) => {
-  res.json({
-    ok: true,
-    model: DEFAULT_MODEL
-  });
+app.get("/api/health", (_req, res) => {
+  try {
+    const active = getProvider();
+    res.json({
+      ok: true,
+      provider: active,
+      model: getDefaultModel(active),
+      xaiKeyConfigured: Boolean(String(process.env.XAI_API_KEY || "").trim())
+    });
+  } catch (error) {
+    res.status(500).json({ ok: false, error: publicErrorMessage(error) });
+  }
 });
 
 app.get("/api/models", async (_req, res) => {
   try {
-    const list = await ollama.list();
-    const models = getInstalledModelNames(list);
-    res.json({ ok: true, models, defaultModel: DEFAULT_MODEL });
+    const result = await listModels();
+    res.json({ ok: true, ...result });
   } catch (error) {
+    let active = "grok";
+    try {
+      active = getProvider();
+    } catch {
+      // Keep the response useful even if LLM_PROVIDER is invalid.
+    }
     res.status(500).json({
       ok: false,
-      error: `Cannot load models from Ollama. ${error.message}`,
+      error: publicErrorMessage(error),
+      provider: active,
       models: [],
-      defaultModel: DEFAULT_MODEL
+      defaultModel: getDefaultModel(active === "ollama" ? "ollama" : "grok")
     });
   }
 });
 
 app.get("/api/preflight", async (req, res) => {
-  const model = String(req.query.model || DEFAULT_MODEL);
+  let active = provider;
+  try {
+    active = getProvider();
+  } catch (error) {
+    return res.status(500).json({ ok: false, error: publicErrorMessage(error) });
+  }
+
+  const model = String(req.query.model || "").trim() || getDefaultModel(active);
   const checks = {
+    provider: active,
     model,
     brave: { ok: false, path: "", message: "" },
-    ollama: { ok: false, message: "" },
-    modelPulled: { ok: false, message: "" }
+    llm: { ok: false, label: providerLabel(active), message: "" },
+    modelReady: { ok: false, message: "" }
   };
 
   try {
@@ -255,46 +257,30 @@ app.get("/api/preflight", async (req, res) => {
   }
 
   try {
-    const list = await ollama.list();
-    const models = getInstalledModelNames(list);
-    checks.ollama = { ok: true, message: "Ollama is reachable." };
-    const wanted = normalizeModelName(model);
-    const wantedLoose = normalizeLoose(model);
-    const hasModel = models.some((m) => {
-      const installed = normalizeModelName(m);
-      const installedLoose = normalizeLoose(m);
-      return (
-        installed === wanted ||
-        installed.startsWith(`${wanted}:`) ||
-        installedLoose === wantedLoose
-      );
-    });
-    checks.modelPulled = hasModel
-      ? { ok: true, message: `Model '${model}' is available.` }
-      : {
-          ok: false,
-          message: `Model '${model}' missing. Installed: ${models.join(", ") || "none found"}`
-        };
+    const llm = await checkLlm(model);
+    checks.llm = llm.llm;
+    checks.modelReady = llm.modelReady;
   } catch (error) {
-    checks.ollama = {
+    checks.llm = {
       ok: false,
-      message: `Cannot connect to Ollama. Start Ollama app/service. Details: ${error.message}`
+      label: providerLabel(active),
+      message: publicErrorMessage(error)
     };
-    checks.modelPulled = {
+    checks.modelReady = {
       ok: false,
-      message: "Model check skipped because Ollama is unreachable."
+      message: "Model check skipped."
     };
   }
 
-  const ok = checks.brave.ok && checks.ollama.ok && checks.modelPulled.ok;
+  const ok = checks.brave.ok && checks.llm.ok && checks.modelReady.ok;
   res.json({ ok, checks });
 });
 
-app.get("/api/agent/state", async (_req, res) => {
+app.get("/api/agent/state", (_req, res) => {
   res.json({ ok: true, state: snapshotState() });
 });
 
-app.post("/api/agent/start", async (req, res) => {
+app.post("/api/agent/start", (req, res) => {
   const { prompt, model, permissionGranted } = req.body || {};
   if (!prompt) {
     return res.status(400).json({ ok: false, error: "Missing prompt" });
@@ -311,7 +297,7 @@ app.post("/api/agent/start", async (req, res) => {
 
   agentState.permissionGranted = true;
   agentState.goalPrompt = String(prompt);
-  agentState.model = String(model || DEFAULT_MODEL);
+  agentState.model = String(model || getDefaultModel());
   agentState.step = 0;
   agentState.pendingQuestion = "";
   agentState.memoryNotes = "";
@@ -319,19 +305,21 @@ app.post("/api/agent/start", async (req, res) => {
   agentState.logs = [];
   agentState.chat = [];
   addChat("user", agentState.goalPrompt);
-  addLog(`Task received. Model: ${agentState.model}`);
+  addLog(
+    `Task received. Provider: ${providerLabel()}. Model: ${agentState.model}`
+  );
 
   runAgentLoop();
   res.json({ ok: true, state: snapshotState() });
 });
 
-app.post("/api/agent/stop", async (_req, res) => {
+app.post("/api/agent/stop", (_req, res) => {
   agentState.stopRequested = true;
   agentState.running = false;
   res.json({ ok: true, state: snapshotState() });
 });
 
-app.post("/api/agent/reply", async (req, res) => {
+app.post("/api/agent/reply", (req, res) => {
   const { message } = req.body || {};
   if (!message) {
     return res.status(400).json({ ok: false, error: "Missing message" });
@@ -355,36 +343,38 @@ app.post("/api/chat", async (req, res) => {
   if (!message) {
     return res.status(400).json({ ok: false, error: "Missing message" });
   }
-  const selectedModel = String(model || agentState.model || DEFAULT_MODEL);
+  const active = getProvider();
+  const selectedModel = String(model || agentState.model || getDefaultModel(active));
+  const persona =
+    active === "ollama"
+      ? "You are the user's browser automation copilot, running on a local Ollama model. Be concise and aware of the running browser task."
+      : "You are the user's browser automation copilot, powered by Grok. Be concise and aware of the running browser task.";
 
   try {
     const contextText = `Current task: ${agentState.goalPrompt || "none"}
 Running: ${agentState.running}
 Pending question: ${agentState.pendingQuestion || "none"}
 Recent logs:
-${agentState.logs.slice(-6).map((l) => `- ${l.text}`).join("\n")}`;
+${agentState.logs
+  .slice(-6)
+  .map((entry) => `- ${entry.text}`)
+  .join("\n")}`;
 
-    const response = await ollama.chat({
+    const response = await chat({
       model: selectedModel,
+      temperature: 0.3,
+      maxTokens: 600,
       messages: [
-        {
-          role: "system",
-          content:
-            "You are the user's local automation copilot. Be concise, helpful, and aware of the running browser task."
-        },
-        {
-          role: "user",
-          content: `${contextText}\n\nUser message: ${message}`
-        }
-      ],
-      options: { temperature: 0.3 }
+        { role: "system", content: persona },
+        { role: "user", content: `${contextText}\n\nUser message: ${message}` }
+      ]
     });
 
-    const answer = response.message?.content || "No response.";
+    const answer = response.content || "No response.";
     addChat("assistant", answer);
     res.json({ ok: true, answer, state: snapshotState() });
   } catch (error) {
-    res.status(500).json({ ok: false, error: error.message });
+    res.status(500).json({ ok: false, error: publicErrorMessage(error) });
   }
 });
 
@@ -394,7 +384,7 @@ app.post("/api/launch", async (_req, res) => {
     const pageContext = await browserController.getContext();
     res.json({ ok: true, ...result, pageContext });
   } catch (error) {
-    res.status(500).json({ ok: false, error: error.message });
+    res.status(500).json({ ok: false, error: publicErrorMessage(error) });
   }
 });
 
@@ -405,7 +395,7 @@ app.post("/api/goto", async (req, res) => {
     const pageContext = await browserController.goto(url);
     res.json({ ok: true, pageContext });
   } catch (error) {
-    res.status(500).json({ ok: false, error: error.message });
+    res.status(500).json({ ok: false, error: publicErrorMessage(error) });
   }
 });
 
@@ -420,11 +410,11 @@ app.post("/api/plan", async (req, res) => {
     const plan = await planActions({
       userPrompt: prompt,
       pageContext,
-      model: model || DEFAULT_MODEL
+      model: model || getDefaultModel()
     });
     res.json({ ok: true, plan, pageContext });
   } catch (error) {
-    res.status(500).json({ ok: false, error: error.message });
+    res.status(500).json({ ok: false, error: publicErrorMessage(error) });
   }
 });
 
@@ -438,10 +428,19 @@ app.post("/api/execute", async (req, res) => {
     const pageContext = await browserController.execute(action);
     res.json({ ok: true, pageContext });
   } catch (error) {
-    res.status(500).json({ ok: false, error: error.message });
+    res.status(500).json({ ok: false, error: publicErrorMessage(error) });
   }
 });
 
 app.listen(PORT, () => {
-  console.log(`Local Browser Agent running on http://localhost:${PORT}`);
+  const model = getDefaultModel(provider);
+  const label = providerLabel(provider);
+  console.log(
+    `${label} browser agent (${provider}, model ${model}) on http://localhost:${PORT}`
+  );
+  if (provider === "grok" && !String(process.env.XAI_API_KEY || "").trim()) {
+    console.warn(
+      "XAI_API_KEY is not set. Copy .env.example to .env and add a key from https://console.x.ai."
+    );
+  }
 });

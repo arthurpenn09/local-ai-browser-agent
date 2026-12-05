@@ -9,6 +9,7 @@ const permissionToggle = document.getElementById("permissionToggle");
 const urlInput = document.getElementById("urlInput");
 const gotoBtn = document.getElementById("gotoBtn");
 const modelSelect = document.getElementById("modelSelect");
+const providerHint = document.getElementById("providerHint");
 const reloadModelsBtn = document.getElementById("reloadModelsBtn");
 const customModelInput = document.getElementById("customModelInput");
 const checkList = document.getElementById("checkList");
@@ -20,16 +21,18 @@ const chatSendBtn = document.getElementById("chatSendBtn");
 
 let knownLogCount = 0;
 let knownChatCount = 0;
+let setupOk = null;
 
 function setStatus(text) {
   if (healthStatus) healthStatus.textContent = text;
 }
 
-function addLog(message) {
+function addLog(message, ts) {
   if (!logBox) return;
   const line = document.createElement("div");
   line.className = "log-line";
-  line.textContent = `${new Date().toLocaleTimeString()} - ${message}`;
+  const when = ts ? new Date(ts) : new Date();
+  line.textContent = `${when.toLocaleTimeString()} - ${message}`;
   logBox.prepend(line);
 }
 
@@ -44,15 +47,27 @@ async function request(url, options = {}) {
 
 function getChosenModel() {
   const custom = (customModelInput.value || "").trim();
-  return custom || modelSelect.value || "qwen3.5:latest";
+  return custom || modelSelect.value || "";
 }
 
 function renderChecks(checks) {
   checkList.innerHTML = "";
   const rows = [
-    { label: "Brave", ok: checks.brave.ok, text: checks.brave.message },
-    { label: "Ollama", ok: checks.ollama.ok, text: checks.ollama.message },
-    { label: "Model", ok: checks.modelPulled.ok, text: checks.modelPulled.message }
+    {
+      label: "Brave",
+      ok: Boolean(checks.brave?.ok),
+      text: checks.brave?.message || "No Brave check."
+    },
+    {
+      label: checks.llm?.label || "Planner",
+      ok: Boolean(checks.llm?.ok),
+      text: checks.llm?.message || "No planner check."
+    },
+    {
+      label: "Model",
+      ok: Boolean(checks.modelReady?.ok),
+      text: checks.modelReady?.message || "No model check."
+    }
   ];
   rows.forEach((row) => {
     const div = document.createElement("div");
@@ -73,6 +88,7 @@ function appendChat(role, content, ts) {
 
 function renderState(state) {
   const slim = {
+    provider: state.provider,
     running: state.running,
     step: state.step,
     model: state.model,
@@ -85,12 +101,16 @@ function renderState(state) {
     setStatus("Agent waiting for your clarification in chat.");
   } else if (state.running) {
     setStatus(`Agent running (${state.step}/${state.maxSteps})...`);
+  } else if (setupOk === false) {
+    setStatus("Idle. Setup has issues. See diagnostics.");
+  } else if (setupOk === true) {
+    setStatus("Idle. Setup looks good.");
   } else {
     setStatus("Idle.");
   }
 
   for (let i = knownLogCount; i < state.logs.length; i += 1) {
-    addLog(state.logs[i].text);
+    addLog(state.logs[i].text, state.logs[i].ts);
   }
   knownLogCount = state.logs.length;
 
@@ -117,7 +137,7 @@ async function loadModels() {
   try {
     const out = await request("/api/models");
     modelSelect.innerHTML = "";
-    const source = out.models.length ? out.models : [out.defaultModel || "qwen3.5:latest"];
+    const source = out.models?.length ? out.models : [out.defaultModel || "grok-4.7"];
     source.forEach((m) => {
       const option = document.createElement("option");
       option.value = m;
@@ -127,7 +147,14 @@ async function loadModels() {
     if (source.includes(out.defaultModel)) {
       modelSelect.value = out.defaultModel;
     }
+    if (providerHint) {
+      providerHint.textContent =
+        out.provider === "ollama"
+          ? "Planner: Ollama (local fallback)."
+          : "Planner: Grok, via the xAI API.";
+    }
     addLog(`Loaded ${source.length} model(s).`);
+    if (out.warning) addLog(out.warning);
   } catch (error) {
     addLog(`Model load failed: ${error.message}`);
   }
@@ -137,7 +164,12 @@ async function runPreflight() {
   try {
     const out = await request(`/api/preflight?model=${encodeURIComponent(getChosenModel())}`);
     renderChecks(out.checks);
-    setStatus(out.ok ? "Setup looks good." : "Setup has issues.");
+    setupOk = out.ok;
+    setStatus(
+      out.ok
+        ? "Setup looks good."
+        : "Setup has issues. See diagnostics."
+    );
   } catch (error) {
     setStatus("Preflight failed.");
     addLog(`Preflight failed: ${error.message}`);
@@ -260,9 +292,9 @@ setInterval(() => {
 }, 1500);
 
 async function init() {
-  await loadModels();
   await runPreflight();
   await refreshState();
+  await loadModels();
 }
 
 init();
