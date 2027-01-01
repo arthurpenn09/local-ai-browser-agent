@@ -26,20 +26,52 @@ const ACTION_TYPES = new Set([
   "ask_user"
 ]);
 
-function sanitizeActions(actions) {
+function optionalTrimmed(value) {
+  if (value == null) return undefined;
+  const text = String(value).trim();
+  return text ? text : undefined;
+}
+
+function optionalText(value) {
+  if (value == null) return undefined;
+  return String(value);
+}
+
+function optionalMs(value) {
+  if (value == null || value === "") return undefined;
+  const ms = Number(value);
+  return Number.isFinite(ms) ? ms : undefined;
+}
+
+function isCompleteAction(action) {
+  if (action.type === "goto") return Boolean(action.url);
+  if (action.type === "click") return Boolean(action.selector);
+  if (action.type === "type") {
+    return Boolean(action.selector) && action.text !== undefined;
+  }
+  if (action.type === "press") return Boolean(action.selector) && Boolean(action.key);
+  if (action.type === "wait") {
+    return action.ms === undefined || action.ms >= 0;
+  }
+  return true;
+}
+
+export function sanitizeActions(actions) {
   if (!Array.isArray(actions)) return [];
   return actions
     .map((action) => ({
       type: String(action?.type || "").trim(),
       why: String(action?.why || "").slice(0, 200),
-      url: action?.url ? String(action.url).trim() : undefined,
-      selector: action?.selector ? String(action.selector).trim() : undefined,
-      text: action?.text ? String(action.text) : undefined,
-      key: action?.key ? String(action.key).trim() : undefined,
-      ms: action?.ms ? Number(action.ms) : undefined,
-      question: action?.question ? String(action.question).slice(0, 500) : undefined
+      url: optionalTrimmed(action?.url),
+      selector: optionalTrimmed(action?.selector),
+      text: optionalText(action?.text),
+      key: optionalTrimmed(action?.key),
+      ms: optionalMs(action?.ms),
+      question: action?.question
+        ? String(action.question).slice(0, 500)
+        : undefined
     }))
-    .filter((action) => ACTION_TYPES.has(action.type))
+    .filter((action) => ACTION_TYPES.has(action.type) && isCompleteAction(action))
     .slice(0, 8);
 }
 
@@ -48,9 +80,19 @@ export function extractJson(raw) {
   text = text.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
   const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
   if (fence) text = fence[1].trim();
-  const start = text.indexOf("{");
-  const end = text.lastIndexOf("}");
-  if (start !== -1 && end > start) return text.slice(start, end + 1);
+
+  const objStart = text.indexOf("{");
+  const arrStart = text.indexOf("[");
+  const arrayFirst =
+    arrStart !== -1 && (objStart === -1 || arrStart < objStart);
+
+  if (arrayFirst) {
+    const arrEnd = text.lastIndexOf("]");
+    if (arrEnd > arrStart) return text.slice(arrStart, arrEnd + 1);
+  }
+
+  const objEnd = text.lastIndexOf("}");
+  if (objStart !== -1 && objEnd > objStart) return text.slice(objStart, objEnd + 1);
   return text || "{}";
 }
 
@@ -96,7 +138,8 @@ export async function planActions({
   pageContext,
   model,
   memoryNotes,
-  recentChat
+  recentChat,
+  chatFn = chat
 }) {
   const provider = getProvider();
   const selectedModel = String(model || "").trim() || getDefaultModel(provider);
@@ -118,7 +161,7 @@ Inputs: ${JSON.stringify(pageContext.inputs)}
 Visible text snippet:
 ${pageContext.textSnippet}`;
 
-  const response = await chat({
+  const response = await chatFn({
     model: selectedModel,
     temperature: 0.1,
     json: true,

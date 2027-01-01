@@ -99,6 +99,8 @@ function renderState(state) {
 
   if (state.pendingQuestion) {
     setStatus("Agent waiting for your clarification in chat.");
+  } else if (state.stopRequested && state.running) {
+    setStatus("Stopping after the current planner step...");
   } else if (state.running) {
     setStatus(`Agent running (${state.step}/${state.maxSteps})...`);
   } else if (setupOk === false) {
