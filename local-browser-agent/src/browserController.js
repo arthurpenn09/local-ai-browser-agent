@@ -1,6 +1,26 @@
 import path from "path";
 import fs from "fs";
+import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright";
+
+const MAX_WAIT_MS = 30_000;
+
+export function isAllowedNavigationUrl(url) {
+  try {
+    const parsed = new URL(String(url || ""));
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function requireSelector(selector, actionType) {
+  const value = String(selector || "").trim();
+  if (!value) {
+    throw new Error(`Action '${actionType}' needs a selector.`);
+  }
+  return value;
+}
 
 const DEFAULT_BRAVE_PATHS = [
   "C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe",
@@ -45,7 +65,8 @@ class BrowserController {
       });
     } catch (error) {
       throw new Error(
-        `Failed to launch Brave via Playwright. Check BRAVE_PATH in .env. Details: ${error.message}`
+        `Failed to launch Brave via Playwright. Check BRAVE_PATH in .env. Details: ${error.message}`,
+        { cause: error }
       );
     }
 
@@ -77,32 +98,45 @@ class BrowserController {
 
   async goto(url) {
     await this.ensure();
+    if (!isAllowedNavigationUrl(url)) {
+      throw new Error("Only http and https URLs are allowed.");
+    }
     await this.page.goto(url, { waitUntil: "domcontentloaded" });
     return this.getContext();
   }
 
   async click(selector) {
     await this.ensure();
-    await this.page.click(selector, { timeout: 7000 });
+    await this.page.click(requireSelector(selector, "click"), { timeout: 7000 });
     return this.getContext();
   }
 
   async type(selector, text) {
     await this.ensure();
-    await this.page.fill(selector, text);
+    if (text == null) {
+      throw new Error("Action 'type' needs text.");
+    }
+    await this.page.fill(requireSelector(selector, "type"), String(text));
     return this.getContext();
   }
 
   async press(selector, key) {
     await this.ensure();
-    await this.page.focus(selector);
-    await this.page.keyboard.press(key);
+    const pressed = String(key || "").trim();
+    if (!pressed) {
+      throw new Error("Action 'press' needs a key.");
+    }
+    await this.page.focus(requireSelector(selector, "press"));
+    await this.page.keyboard.press(pressed);
     return this.getContext();
   }
 
   async wait(ms) {
     await this.ensure();
-    await this.page.waitForTimeout(ms);
+    const parsed = Number(ms);
+    const duration = Number.isFinite(parsed) ? parsed : 1000;
+    const clamped = Math.min(Math.max(duration, 0), MAX_WAIT_MS);
+    await delay(clamped);
     return this.getContext();
   }
 
@@ -149,7 +183,9 @@ class BrowserController {
     if (type === "click") return this.click(action.selector);
     if (type === "type") return this.type(action.selector, action.text);
     if (type === "press") return this.press(action.selector, action.key);
-    if (type === "wait") return this.wait(Number(action.ms || 1000));
+    if (type === "wait") {
+      return this.wait(action.ms == null ? 1000 : Number(action.ms));
+    }
     if (type === "done") return this.getContext();
     throw new Error(`Unsupported action type: ${type}`);
   }

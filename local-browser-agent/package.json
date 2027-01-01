@@ -2,11 +2,16 @@
   "name": "local-browser-agent",
   "version": "0.2.0",
   "description": "Browser agent that plans actions with Grok and executes them with Playwright",
+  "license": "MIT",
   "main": "src/server.js",
   "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "start": "node src/server.js",
-    "test": "node --test"
+    "test": "node --test",
+    "lint": "eslint ."
   },
   "dependencies": {
     "dotenv": "^16.4.5",
@@ -14,5 +19,10 @@
     "ollama": "^0.5.9",
     "openai": "^7.71.0",
     "playwright": "^1.54.2"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.1"
   }
 }

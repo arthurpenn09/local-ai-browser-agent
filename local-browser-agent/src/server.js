@@ -18,7 +18,12 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
-const PORT = Number(process.env.PORT || 3333);
+const parsedPort = Number(process.env.PORT || 3333);
+const PORT =
+  Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort < 65536
+    ? parsedPort
+    : 3333;
+const HOST = String(process.env.HOST || "127.0.0.1").trim() || "127.0.0.1";
 
 let provider;
 try {
@@ -27,6 +32,8 @@ try {
   console.error(error.message);
   process.exit(1);
 }
+
+let loopActive = false;
 
 const agentState = {
   running: false,
@@ -82,101 +89,108 @@ function snapshotState() {
 }
 
 async function runAgentLoop() {
-  if (agentState.running) return;
+  if (loopActive) return;
   if (!agentState.permissionGranted) {
     addLog("Cannot run: permission not granted.");
+    agentState.running = false;
     return;
   }
 
+  loopActive = true;
   agentState.running = true;
-  agentState.stopRequested = false;
   addLog("Agent loop started.");
 
   try {
-    await browserController.launch();
-  } catch (error) {
-    agentState.running = false;
-    addLog(`Launch failed: ${publicErrorMessage(error)}`);
-    agentState.pendingQuestion =
-      "I could not launch Brave. Please fix the Brave path/setup and reply 'retry'.";
-    addChat("assistant", agentState.pendingQuestion);
-    return;
-  }
-
-  while (agentState.running && !agentState.stopRequested) {
-    if (agentState.step >= agentState.maxSteps) {
-      agentState.running = false;
-      addLog("Stopped: reached max steps.");
-      addChat(
-        "assistant",
-        `I paused after ${agentState.maxSteps} steps. Say 'continue' if you want me to keep going.`
-      );
-      return;
-    }
-
-    agentState.step += 1;
-    addLog(`Planning step ${agentState.step}...`);
-
     try {
-      const pageContext = await browserController.getContext();
-      const recentChat = agentState.chat
-        .slice(-8)
-        .map((m) => `${m.role}: ${m.content}`)
-        .join("\n");
-
-      const plan = await planActions({
-        userPrompt: agentState.goalPrompt,
-        pageContext,
-        model: agentState.model,
-        memoryNotes: agentState.memoryNotes,
-        recentChat
-      });
-
-      const action = (plan.actions || [])[0];
-      if (!action) {
-        addLog("No action returned; stopping.");
-        agentState.running = false;
-        return;
-      }
-
-      addLog(
-        `${providerLabel(plan.provider)}: ${action.type} (${action.why || "no reason"})`
-      );
-
-      if (action.type === "ask_user") {
-        agentState.pendingQuestion =
-          action.question ||
-          action.why ||
-          "I need clarification before continuing. What should I do next?";
-        addChat("assistant", agentState.pendingQuestion);
-        addLog("Paused: waiting for user clarification.");
-        agentState.running = false;
-        return;
-      }
-
-      if (action.type === "done") {
-        addLog("Task marked done by the planner.");
-        addChat("assistant", "Task complete.");
-        agentState.running = false;
-        return;
-      }
-
-      await browserController.execute(action);
-      addLog(`Executed step ${agentState.step}: ${action.type}`);
+      await browserController.launch();
     } catch (error) {
-      const message = publicErrorMessage(error);
-      agentState.running = false;
-      agentState.pendingQuestion = `I hit an error: ${message}. Tell me how you'd like to proceed or reply 'retry'.`;
+      addLog(`Launch failed: ${publicErrorMessage(error)}`);
+      agentState.pendingQuestion =
+        "I could not launch Brave. Please fix the Brave path/setup and reply 'retry'.";
       addChat("assistant", agentState.pendingQuestion);
-      addLog(`Error at step ${agentState.step}: ${message}`);
       return;
     }
-  }
 
-  agentState.running = false;
-  if (agentState.stopRequested) {
-    addLog("Agent stopped by user.");
-    addChat("assistant", "Stopped. I am waiting for your next instruction.");
+    if (agentState.stopRequested) {
+      addLog("Agent stopped by user.");
+      addChat("assistant", "Stopped. I am waiting for your next instruction.");
+      return;
+    }
+
+    while (agentState.running && !agentState.stopRequested) {
+      if (agentState.step >= agentState.maxSteps) {
+        addLog("Stopped: reached max steps.");
+        agentState.pendingQuestion = `I paused after ${agentState.maxSteps} steps. Say 'continue' if you want me to keep going.`;
+        addChat("assistant", agentState.pendingQuestion);
+        return;
+      }
+
+      agentState.step += 1;
+      addLog(`Planning step ${agentState.step}...`);
+
+      try {
+        const pageContext = await browserController.getContext();
+        const recentChat = agentState.chat
+          .slice(-8)
+          .map((m) => `${m.role}: ${m.content}`)
+          .join("\n");
+
+        const plan = await planActions({
+          userPrompt: agentState.goalPrompt,
+          pageContext,
+          model: agentState.model,
+          memoryNotes: agentState.memoryNotes,
+          recentChat
+        });
+
+        const action = (plan.actions || [])[0];
+        if (!action) {
+          addLog("No action returned; stopping.");
+          return;
+        }
+
+        addLog(
+          `${providerLabel(plan.provider)}: ${action.type} (${action.why || "no reason"})`
+        );
+
+        if (action.type === "ask_user") {
+          agentState.pendingQuestion =
+            action.question ||
+            action.why ||
+            "I need clarification before continuing. What should I do next?";
+          addChat("assistant", agentState.pendingQuestion);
+          addLog("Paused: waiting for user clarification.");
+          return;
+        }
+
+        if (action.type === "done") {
+          addLog("Task marked done by the planner.");
+          addChat("assistant", "Task complete.");
+          return;
+        }
+
+        if (agentState.stopRequested) {
+          break;
+        }
+
+        await browserController.execute(action);
+        addLog(`Executed step ${agentState.step}: ${action.type}`);
+      } catch (error) {
+        const message = publicErrorMessage(error);
+        agentState.pendingQuestion = `I hit an error: ${message}. Tell me how you'd like to proceed or reply 'retry'.`;
+        addChat("assistant", agentState.pendingQuestion);
+        addLog(`Error at step ${agentState.step}: ${message}`);
+        return;
+      }
+    }
+
+    if (agentState.stopRequested) {
+      addLog("Agent stopped by user.");
+      addChat("assistant", "Stopped. I am waiting for your next instruction.");
+    }
+  } finally {
+    loopActive = false;
+    agentState.running = false;
   }
 }
 
@@ -225,7 +239,7 @@ app.get("/api/models", async (_req, res) => {
 });
 
 app.get("/api/preflight", async (req, res) => {
-  let active = provider;
+  let active;
   try {
     active = getProvider();
   } catch (error) {
@@ -291,7 +305,7 @@ app.post("/api/agent/start", (req, res) => {
       error: "Permission is required. Enable autonomous control first."
     });
   }
-  if (agentState.running) {
+  if (agentState.running || loopActive) {
     return res.status(400).json({ ok: false, error: "Agent is already running." });
   }
 
@@ -302,6 +316,7 @@ app.post("/api/agent/start", (req, res) => {
   agentState.pendingQuestion = "";
   agentState.memoryNotes = "";
   agentState.stopRequested = false;
+  agentState.running = true;
   agentState.logs = [];
   agentState.chat = [];
   addChat("user", agentState.goalPrompt);
@@ -315,7 +330,6 @@ app.post("/api/agent/start", (req, res) => {
 
 app.post("/api/agent/stop", (_req, res) => {
   agentState.stopRequested = true;
-  agentState.running = false;
   res.json({ ok: true, state: snapshotState() });
 });
 
@@ -328,7 +342,11 @@ app.post("/api/agent/reply", (req, res) => {
   agentState.memoryNotes = `${agentState.memoryNotes}\n${message}`.trim();
 
   if (agentState.pendingQuestion) {
+    const resumeAfterCap = /paused after \d+ steps/i.test(
+      agentState.pendingQuestion
+    );
     agentState.pendingQuestion = "";
+    if (resumeAfterCap) agentState.step = 0;
     addLog("Received clarification from user.");
     if (!agentState.running) {
       runAgentLoop();
@@ -432,11 +450,11 @@ app.post("/api/execute", async (req, res) => {
   }
 });
 
-app.listen(PORT, () => {
+app.listen(PORT, HOST, () => {
   const model = getDefaultModel(provider);
   const label = providerLabel(provider);
   console.log(
-    `${label} browser agent (${provider}, model ${model}) on http://localhost:${PORT}`
+    `${label} browser agent (${provider}, model ${model}) on http://${HOST}:${PORT}`
   );
   if (provider === "grok" && !String(process.env.XAI_API_KEY || "").trim()) {
     console.warn(
